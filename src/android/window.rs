@@ -1275,22 +1275,27 @@ impl AndroidWindow {
         // A fresh context. wgpu picks an adapter by creating a device and configuring
         // a surface, which says nothing about whether the driver can build our
         // pipelines — and on Android it often cannot: an Adreno 512 (Android 8.1)
-        // loses the Vulkan device while compiling our shaders, and a GL without
-        // unaligned buffer bindings rejects `path_rasterization`. So every attempt
-        // builds the renderer inside an error scope and only counts if nothing failed.
-        if host::gpu_backend() == host::GpuBackend::Gl {
+        // loses the Vulkan device while compiling our shaders, Adreno 540
+        // (Snapdragon 835 / Pixel 2 XL) intermittently drops GPUI draws reading
+        // uniform/storage buffers on Vulkan, and a GL without unaligned buffer
+        // bindings rejects `path_rasterization`. So every attempt builds the
+        // renderer inside an error scope and only counts if nothing failed.
+        let requested_backend = host::gpu_backend();
+        if requested_backend == host::GpuBackend::Gl {
             // The host remembers this device cannot run our pipelines on Vulkan.
             let renderer =
-                Self::try_fresh_renderer(&gpu_context, &raw, config(), wgpu::Backends::GL)?;
+                Self::try_fresh_renderer(&gpu_context, &raw, config(), wgpu::Backends::GL, false)?;
             host::report_gpu_outcome(host::GpuOutcome::Gl);
             return Ok(renderer);
         }
 
+        let allow_known_broken_vulkan = requested_backend == host::GpuBackend::Vulkan;
         match Self::try_fresh_renderer(
             &gpu_context,
             &raw,
             config(),
             wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            allow_known_broken_vulkan,
         ) {
             Ok(renderer) => {
                 // Report what wgpu actually picked: devices without Vulkan get GL here.
@@ -1312,10 +1317,15 @@ impl AndroidWindow {
                 error,
             }) => {
                 log::warn!(
-                    "AndroidWindow: Vulkan cannot build our pipelines ({error:#}) — retrying on GL"
+                    "AndroidWindow: Vulkan unavailable or unusable ({error:#}) — retrying on GL"
                 );
-                let renderer =
-                    Self::try_fresh_renderer(&gpu_context, &raw, config(), wgpu::Backends::GL)?;
+                let renderer = Self::try_fresh_renderer(
+                    &gpu_context,
+                    &raw,
+                    config(),
+                    wgpu::Backends::GL,
+                    false,
+                )?;
                 host::report_gpu_outcome(host::GpuOutcome::GlAfterVulkanFailed);
                 Ok(renderer)
             }
@@ -1336,6 +1346,7 @@ impl AndroidWindow {
         raw: &RawAndroidWindow,
         config: WgpuSurfaceConfig,
         backends: wgpu::Backends,
+        allow_known_broken_vulkan: bool,
     ) -> std::result::Result<WgpuRenderer, FreshRendererError> {
         let context = Self::create_context(raw, backends).map_err(|error| FreshRendererError {
             backend: wgpu::Backend::Noop,
@@ -1345,6 +1356,18 @@ impl AndroidWindow {
             gpui_wgpu::WgpuBackend::Native(backend) => backend,
             _ => wgpu::Backend::Gl,
         };
+        if backend == wgpu::Backend::Vulkan && !allow_known_broken_vulkan {
+            let adapter_name = context.adapter.get_info().name;
+            if is_known_broken_vulkan_adapter(&adapter_name) {
+                drop(context);
+                return Err(FreshRendererError {
+                    backend: wgpu::Backend::Vulkan,
+                    error: anyhow::anyhow!(
+                        "skipping Vulkan on {adapter_name}: Adreno 5xx Vulkan drivers drop GPUI buffer-backed draws"
+                    ),
+                });
+            }
+        }
         let device = Arc::clone(&context.device);
         *gpu_context.borrow_mut() = Some(context);
 
@@ -1404,6 +1427,12 @@ impl AndroidWindow {
             .context("failed to create a probe surface")?;
         gpui_wgpu::WgpuContext::new(instance, &surface, None)
     }
+}
+
+/// Returns whether the Vulkan adapter belongs to a legacy driver family known
+/// to drop GPUI's buffer-backed draws on Android.
+fn is_known_broken_vulkan_adapter(name: &str) -> bool {
+    name.contains("Adreno (TM) 5")
 }
 
 /// Why [`AndroidWindow::try_fresh_renderer`] failed, and on which backend.
@@ -2495,5 +2524,27 @@ mod tests {
         assert_eq!(ids[0], ids[2]);
         assert_ne!(ids[0], ids[3]);
         assert_ne!(ids[1], ids[3]);
+    }
+
+    #[test]
+    fn adreno_5xx_vulkan_adapters_fall_back_to_gl_in_auto_mode() {
+        assert!(is_known_broken_vulkan_adapter("Adreno (TM) 540"));
+        assert!(is_known_broken_vulkan_adapter("Adreno (TM) 512"));
+        assert!(is_known_broken_vulkan_adapter("Adreno (TM) 530"));
+        assert!(!is_known_broken_vulkan_adapter("Adreno (TM) 650"));
+        assert!(!is_known_broken_vulkan_adapter("Adreno (TM) 740"));
+        assert!(!is_known_broken_vulkan_adapter("Mali-G715"));
+    }
+
+    #[test]
+    fn gpu_backend_round_trips_auto_vulkan_and_gl() {
+        for backend in [
+            host::GpuBackend::Gl,
+            host::GpuBackend::Vulkan,
+            host::GpuBackend::Auto,
+        ] {
+            host::set_gpu_backend(backend);
+            assert_eq!(host::gpu_backend(), backend);
+        }
     }
 }

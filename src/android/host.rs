@@ -178,8 +178,13 @@ static ACTIVITIES: Mutex<BTreeMap<HostId, Global<JObject<'static>>>> = Mutex::ne
 /// Which backend a fresh GPU context is built on. See [`set_gpu_backend`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GpuBackend {
-    /// Vulkan first, GL if Vulkan cannot build our pipelines.
+    /// Vulkan first, falling back to GL if Vulkan cannot build our pipelines or
+    /// runs on a driver known to drop GPUI draws (such as Qualcomm Adreno 5xx).
     Auto,
+    /// Vulkan first, falling back to GL only if Vulkan fails to build pipelines.
+    /// Use this when another subsystem (such as a 3D engine sharing the device)
+    /// requires Vulkan even on legacy Adreno 5xx drivers.
+    Vulkan,
     /// Straight to GL, skipping the Vulkan attempt.
     Gl,
 }
@@ -189,13 +194,19 @@ pub enum GpuBackend {
 pub enum GpuOutcome {
     Vulkan,
     Gl,
-    /// Vulkan was tried and could not build our pipelines; now on GL.
+    /// Vulkan was tried and could not build our pipelines (or was skipped for a
+    /// known-broken Vulkan driver); now on GL.
     GlAfterVulkanFailed,
     /// A host's window could not be opened (or re-attached): it gets nothing on screen.
     Failed,
 }
 
-static GPU_BACKEND_GL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const GPU_BACKEND_AUTO: u8 = 0;
+const GPU_BACKEND_GL: u8 = 1;
+const GPU_BACKEND_VULKAN: u8 = 2;
+
+static GPU_BACKEND: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(GPU_BACKEND_AUTO);
 
 type GpuOutcomeCallback = Arc<dyn Fn(GpuOutcome) + Send + Sync>;
 static GPU_OUTCOME: Mutex<Option<GpuOutcomeCallback>> = Mutex::new(None);
@@ -205,15 +216,23 @@ static GPU_OUTCOME: Mutex<Option<GpuOutcomeCallback>> = Mutex::new(None);
 /// Which backend works is a property of the device's driver, so a host that has
 /// already seen [`GpuOutcome::GlAfterVulkanFailed`] can remember it and pass
 /// [`GpuBackend::Gl`] on later launches instead of failing on Vulkan every time.
+/// Pass [`GpuBackend::Vulkan`] to keep Vulkan on devices where [`GpuBackend::Auto`]
+/// would proactively switch to GL (for example when using a patched renderer alongside
+/// a Vulkan-only 3D engine).
 pub fn set_gpu_backend(backend: GpuBackend) {
-    GPU_BACKEND_GL.store(backend == GpuBackend::Gl, Ordering::SeqCst);
+    let encoded = match backend {
+        GpuBackend::Auto => GPU_BACKEND_AUTO,
+        GpuBackend::Gl => GPU_BACKEND_GL,
+        GpuBackend::Vulkan => GPU_BACKEND_VULKAN,
+    };
+    GPU_BACKEND.store(encoded, Ordering::SeqCst);
 }
 
 pub(crate) fn gpu_backend() -> GpuBackend {
-    if GPU_BACKEND_GL.load(Ordering::SeqCst) {
-        GpuBackend::Gl
-    } else {
-        GpuBackend::Auto
+    match GPU_BACKEND.load(Ordering::SeqCst) {
+        GPU_BACKEND_GL => GpuBackend::Gl,
+        GPU_BACKEND_VULKAN => GpuBackend::Vulkan,
+        _ => GpuBackend::Auto,
     }
 }
 
