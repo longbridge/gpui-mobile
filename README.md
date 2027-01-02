@@ -1,5 +1,20 @@
 # GPUI Mobile
 
+> [!IMPORTANT]
+> **This repository is no longer maintained.** Use the community project this
+> fork started from: [itsbalamurali/gpui-mobile](https://github.com/itsbalamurali/gpui-mobile).
+>
+> This fork existed to follow the `gpui-pre` snapshots that GPUI Kit used.
+> GPUI Kit (since 1.0.0) and the community project now both build on the
+> official `gpui` 0.3.0, so a separate package is no longer needed. No more
+> fixes, GPUI upgrades or `gpui-pre-mobile` releases are planned here, and pull
+> requests and issues are not reviewed. Please send them to the community project.
+>
+> The repository stays online, and existing Git revisions keep working. Some
+> code exists only here, such as the `offscreen` feature and host-driven
+> Activities that share one process (`HostId`); an app that uses it has to
+> carry it itself when it moves.
+
 Mobile platform layer for [GPUI](https://github.com/zed-industries/zed) — run Rust UI apps natively on **iOS** and **Android**.
 
 [![Build & Test](https://github.com/longbridge/gpui-mobile/actions/workflows/ci.yml/badge.svg)](https://github.com/longbridge/gpui-mobile/actions/workflows/ci.yml)
@@ -141,16 +156,8 @@ The example app includes screens for Home, Counter, About, Settings, Components 
 
 ## Contributing
 
-1. Fork & create a feature branch
-2. Ensure all targets compile:
-   ```bash
-   cargo check
-   cargo check --target aarch64-apple-ios
-   cargo check --target aarch64-linux-android
-   cargo test
-   cargo fmt --all
-   ```
-3. Open a Pull Request
+This repository does not take contributions any more. Please open pull requests
+and issues at [itsbalamurali/gpui-mobile](https://github.com/itsbalamurali/gpui-mobile).
 
 ## License
 
